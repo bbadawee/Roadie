@@ -31,14 +31,16 @@ class InnerTubeClient(
     private data class PlayerClientProfile(
         val clientName: String,
         val clientVersion: String,
-        val extraFields: String = ""
+        val extraFields: String = "",
+        val userAgent: String? = null
     )
 
     private val playerProfiles = listOf(
         PlayerClientProfile(
             clientName = "IOS",
             clientVersion = "20.10.4",
-            extraFields = """"deviceMake": "Apple", "deviceModel": "iPhone16,2","""
+            extraFields = """"deviceMake": "Apple", "deviceModel": "iPhone16,2",""",
+            userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)"
         ),
         PlayerClientProfile(
             clientName = "ANDROID_VR",
@@ -46,9 +48,9 @@ class InnerTubeClient(
             extraFields = """"deviceMake": "Oculus", "deviceModel": "Quest 3", "androidSdkVersion": 32,"""
         ),
         PlayerClientProfile(
-            clientName = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-            clientVersion = "2.0",
-            extraFields = ""
+            clientName = "ANDROID",
+            clientVersion = "19.44.38",
+            extraFields = """"androidSdkVersion": 34,"""
         )
     )
 
@@ -115,16 +117,28 @@ class InnerTubeClient(
                   "racyCheckOk": true
                 }
             """.trimIndent()
-            val isIos = profile.clientName == "IOS"
             val root = post(
                 url = "https://www.youtube.com/youtubei/v1/player",
                 payload = body,
-                userAgent = if (isIos) "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)" else null
+                userAgent = profile.userAgent
             ) ?: continue
             when (val parsed = parsePlayerResponse(videoId, root)) {
                 is StreamResult.Success -> {
-                    val related = fetchRelated(videoId, parsed.stream.title, parsed.stream.channel)
-                    return@withContext StreamResult.Success(parsed.stream.copy(relatedVideos = related))
+                    val s = parsed.stream
+                    val streamReachable = isUrlReachable(s.streamUrl, profile.userAgent)
+                    if (!streamReachable) {
+                        lastError = "Stream returned HTTP error (${profile.clientName})."
+                        continue
+                    }
+                    val verifiedAudio = s.audioUrl?.takeIf { isUrlReachable(it, profile.userAgent) }
+                    val related = fetchRelated(videoId, s.title, s.channel)
+                    return@withContext StreamResult.Success(
+                        s.copy(
+                            audioUrl = verifiedAudio,
+                            userAgent = profile.userAgent,
+                            relatedVideos = related
+                        )
+                    )
                 }
                 is StreamResult.Error -> {
                     lastError = parsed.reason
@@ -214,6 +228,21 @@ class InnerTubeClient(
         if (fromNext.isNotEmpty()) return fromNext
         val query = channel.ifBlank { title.take(40) }
         return search(query).filter { it.id != videoId }.take(15)
+    }
+
+    private fun isUrlReachable(url: String, userAgent: String?): Boolean {
+        val builder = Request.Builder()
+            .url(url)
+            .get()
+            .header("Range", "bytes=0-1023")
+        if (userAgent != null) {
+            builder.header("User-Agent", userAgent)
+        }
+        return runCatching {
+            http.newCall(builder.build()).execute().use { response ->
+                response.isSuccessful
+            }
+        }.getOrDefault(false)
     }
 
     private fun post(url: String, payload: String, userAgent: String? = null): JsonObject? {

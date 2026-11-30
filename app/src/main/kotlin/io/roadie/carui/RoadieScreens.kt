@@ -270,6 +270,12 @@ fun RoadieApp(
         )
         val item = MediaItem.Builder()
             .setUri(targetUri)
+            .apply {
+                when {
+                    useAudioOnly -> setMimeType(androidx.media3.common.MimeTypes.AUDIO_MP4)
+                    stream.isHls -> setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8)
+                }
+            }
             .setMediaId(stream.videoId)
             .setMediaMetadata(
                 MediaMetadata.Builder()
