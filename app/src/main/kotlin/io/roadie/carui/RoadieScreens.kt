@@ -3,8 +3,11 @@ package io.roadie.carui
 import android.annotation.SuppressLint
 import android.content.ComponentName
 import android.net.Uri
+import android.os.Bundle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -238,6 +241,15 @@ fun RoadieApp(
                     viewModel.playNextFromQueue()
                 }
             }
+
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                val stream = state.currentStream
+                if (stream != null && stream.isHls) {
+                    viewModel.fallbackCurrentVideoToProgressive()
+                } else {
+                    viewModel.reportPlaybackError("Playback error (${error.errorCodeName})")
+                }
+            }
         }
         activePlayer?.addListener(listener)
         onDispose { activePlayer?.removeListener(listener) }
@@ -259,23 +271,29 @@ fun RoadieApp(
         activePlayer.trackSelectionParameters = params
     }
 
-    LaunchedEffect(state.currentStream?.videoId, state.isParkedMode, state.audioOnlyMode, player) {
+    LaunchedEffect(state.currentStream?.videoId, state.currentStream?.streamUrl, state.isParkedMode, state.audioOnlyMode, player) {
         val activePlayer = player ?: return@LaunchedEffect
         val stream = state.currentStream ?: return@LaunchedEffect
         val useAudioOnly = (!state.isParkedMode || state.audioOnlyMode) && !stream.audioUrl.isNullOrBlank()
         val targetUri = if (useAudioOnly) stream.audioUrl!! else stream.streamUrl
+        val mime = when {
+            useAudioOnly -> androidx.media3.common.MimeTypes.AUDIO_MP4
+            stream.isHls -> androidx.media3.common.MimeTypes.APPLICATION_M3U8
+            else -> null
+        }
         val resumePos = maxOf(
             if (activePlayer.currentMediaItem?.mediaId == stream.videoId) activePlayer.currentPosition else 0L,
             state.resumePositionMs
         )
         val item = MediaItem.Builder()
             .setUri(targetUri)
-            .apply {
-                when {
-                    useAudioOnly -> setMimeType(androidx.media3.common.MimeTypes.AUDIO_MP4)
-                    stream.isHls -> setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8)
-                }
-            }
+            .apply { if (mime != null) setMimeType(mime) }
+            .setRequestMetadata(
+                MediaItem.RequestMetadata.Builder()
+                    .setMediaUri(Uri.parse(targetUri))
+                    .setExtras(Bundle().apply { if (mime != null) putString("mimeType", mime) })
+                    .build()
+            )
             .setMediaId(stream.videoId)
             .setMediaMetadata(
                 MediaMetadata.Builder()

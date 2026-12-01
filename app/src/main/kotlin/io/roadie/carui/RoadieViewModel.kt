@@ -232,6 +232,25 @@ class RoadieViewModel(
         }
     }
 
+    fun reportPlaybackError(message: String) {
+        _state.update { it.copy(errorMessage = message) }
+    }
+
+    fun fallbackCurrentVideoToProgressive() {
+        val current = _state.value.currentStream ?: return
+        if (!current.isHls) return
+        viewModelScope.launch {
+            when (val res = client.resolveStream(current.videoId, skipClientNames = setOf("IOS"))) {
+                is StreamResult.Success -> _state.update {
+                    it.copy(currentStream = res.stream, errorMessage = null)
+                }
+                is StreamResult.Error -> _state.update {
+                    it.copy(errorMessage = "Playback failed: ${res.reason}")
+                }
+            }
+        }
+    }
+
     fun clearError() {
         _state.update { it.copy(errorMessage = null) }
     }

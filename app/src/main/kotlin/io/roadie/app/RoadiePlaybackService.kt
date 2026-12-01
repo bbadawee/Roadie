@@ -176,8 +176,15 @@ class RoadiePlaybackService : MediaLibraryService() {
         private suspend fun resolveMediaItemsList(
             mediaItems: List<MediaItem>
         ): MutableList<MediaItem> = mediaItems.map { item ->
+            val requestedUri = item.requestMetadata.mediaUri
             if (item.localConfiguration != null) {
                 item
+            } else if (requestedUri != null) {
+                val mime = item.requestMetadata.extras?.getString("mimeType")
+                item.buildUpon()
+                    .setUri(requestedUri)
+                    .apply { if (!mime.isNullOrBlank()) setMimeType(mime) }
+                    .build()
             } else {
                 when (val res = innerTube.resolveStream(item.mediaId)) {
                     is StreamResult.Success -> {

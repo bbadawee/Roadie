@@ -97,10 +97,14 @@ class InnerTubeClient(
         extractVideos(root).distinctBy { it.id }
     }
 
-    suspend fun resolveStream(videoId: String): StreamResult = withContext(Dispatchers.IO) {
+    suspend fun resolveStream(
+        videoId: String,
+        skipClientNames: Set<String> = emptySet()
+    ): StreamResult = withContext(Dispatchers.IO) {
         var lastError = "Failed to resolve playback stream."
 
         for (profile in playerProfiles) {
+            if (profile.clientName in skipClientNames) continue
             val body = """
                 {
                   "context": {
