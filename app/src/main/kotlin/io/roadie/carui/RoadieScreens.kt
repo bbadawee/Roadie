@@ -1182,13 +1182,17 @@ private fun YouTubeWatchView(
                                               if (!style) {
                                                 style = document.createElement('style');
                                                 style.id = 'roadie-clean-style';
-                                                style.textContent = 'ytm-mobile-topbar-renderer,header,.related-chips-slot-wrapper,ytm-single-column-watch-next-results-renderer > ytm-item-section-renderer,#below,ytm-slim-video-metadata-section-renderer,ytm-engagement-panel-section-list-renderer{display:none!important;} #player-container-id,.player-container{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;z-index:9999!important;background:#000!important;} video{width:100vw!important;height:100vh!important;object-fit:contain!important;}';
+                                                style.textContent = 'ytm-mobile-topbar-renderer,header,ytm-single-column-watch-next-results-renderer,.related-chips-slot-wrapper,ytm-engagement-panel-section-list-renderer{display:none!important;} #player-container-id,.player-container{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;z-index:9999!important;background:#000!important;} video{width:100vw!important;height:100vh!important;object-fit:contain!important;}';
                                                 document.head.appendChild(style);
                                               }
-                                              var v = document.querySelector('video');
-                                              if (v) { v.muted = false; v.play().catch(function(){}); }
-                                              var unmute = document.querySelector('.ytp-unmute, button[aria-label*="Unmute" i]');
-                                              if (unmute) { unmute.click(); }
+                                              var tries = 0;
+                                              var t = setInterval(function(){
+                                                var v = document.querySelector('video');
+                                                if (v) { v.muted = false; v.play().catch(function(){}); }
+                                                var unmute = document.querySelector('.ytp-unmute, button[aria-label*="Unmute" i]');
+                                                if (unmute) { unmute.click(); }
+                                                if (++tries >= 10) clearInterval(t);
+                                              }, 500);
                                             })();
                                             """.trimIndent(),
                                             null
