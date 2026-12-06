@@ -1232,6 +1232,10 @@ private fun YouTubeWatchView(
                             if (webView.tag != stream.streamUrl) {
                                 loadFallbackUrl(webView, stream.streamUrl)
                             }
+                            webView.evaluateJavascript(
+                                "(function(){var v=document.querySelector('video');if(v){v.playbackRate=$playbackSpeed;}})();",
+                                null
+                            )
                         },
                         modifier = Modifier.fillMaxSize()
                     )

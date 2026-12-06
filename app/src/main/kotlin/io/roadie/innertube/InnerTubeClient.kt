@@ -1,5 +1,6 @@
 package io.roadie.innertube
 
+import android.webkit.CookieManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -18,6 +19,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 /**
@@ -396,6 +398,16 @@ class InnerTubeClient(
             builder.header("User-Agent", userAgent)
         } else {
             builder.header("Origin", "https://www.youtube.com")
+            builder.header("X-Origin", "https://www.youtube.com")
+        }
+        val cookies = runCatching {
+            CookieManager.getInstance().getCookie("https://www.youtube.com")
+        }.getOrNull()
+        if (!cookies.isNullOrBlank()) {
+            builder.header("Cookie", cookies)
+            buildSapisidHash(cookies)?.let { authHeader ->
+                builder.header("Authorization", authHeader)
+            }
         }
         val request = builder.build()
         return runCatching {
@@ -409,6 +421,20 @@ class InnerTubeClient(
                 obj
             }
         }.getOrNull()
+    }
+
+    private fun buildSapisidHash(cookies: String): String? {
+        val pairs = cookies.split(";").mapNotNull { part ->
+            val idx = part.indexOf('=')
+            if (idx <= 0) null else part.substring(0, idx).trim() to part.substring(idx + 1).trim()
+        }.toMap()
+        val sapisid = pairs["SAPISID"] ?: pairs["__Secure-3PAPISID"] ?: return null
+        val ts = System.currentTimeMillis() / 1000L
+        val input = "$ts $sapisid https://www.youtube.com"
+        val sha1 = MessageDigest.getInstance("SHA-1")
+            .digest(input.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return "SAPISIDHASH ${ts}_$sha1"
     }
 
     internal fun extractVideos(element: JsonElement): List<VideoItem> {
