@@ -23,15 +23,22 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import io.roadie.data.RoadieDatabase
+import io.roadie.data.WatchHistoryEntity
 import io.roadie.innertube.InnerTubeClient
+import io.roadie.innertube.SponsorBlockClient
+import io.roadie.innertube.SponsorSegment
 import io.roadie.innertube.StreamResult
 import io.roadie.innertube.VideoItem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Media3 MediaLibraryService enabling:
@@ -43,8 +50,11 @@ class RoadiePlaybackService : MediaLibraryService() {
     private var mediaLibrarySession: MediaLibrarySession? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val innerTube = InnerTubeClient()
+    private val sponsorBlock = SponsorBlockClient()
     private val resolvedCache = java.util.concurrent.ConcurrentHashMap<String, io.roadie.innertube.ResolvedStream>()
+    private val sponsorCache = java.util.concurrent.ConcurrentHashMap<String, List<SponsorSegment>>()
     private val fallbackAttempted = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private var tickerJob: Job? = null
 
     private val libraryCallback = object : MediaLibrarySession.Callback {
         override fun onGetLibraryRoot(
@@ -79,7 +89,10 @@ class RoadiePlaybackService : MediaLibraryService() {
                     folderItem("home", "Home"),
                     folderItem("subscriptions", "Subscriptions"),
                     folderItem("saved", "Saved"),
-                    folderItem("history", "History")
+                    folderItem("history", "History"),
+                    folderItem("cat_night_drive", "Night Drive"),
+                    folderItem("cat_music", "Music"),
+                    folderItem("cat_podcasts", "Podcasts")
                 )
                 return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.copyOf(folders), params))
             }
@@ -95,10 +108,21 @@ class RoadiePlaybackService : MediaLibraryService() {
                         dao.observeHistory().first().map { it.toVideoItem().toMediaItem() }
                     }.getOrDefault(emptyList())
                     "subscriptions" -> runCatching {
-                        val subs = dao.observeSubscriptions().first().map { it.channelName }.toSet()
-                        val hist = dao.observeHistory().first().map { it.toVideoItem() }
-                        hist.filter { subs.contains(it.channel) }.map { it.toMediaItem() }
+                        val remote = innerTube.fetchSubscriptionsFeed()
+                        if (remote.isNotEmpty()) {
+                            remote.map { it.toMediaItem() }
+                        } else {
+                            val subs = dao.observeSubscriptions().first().map { it.channelName }.toSet()
+                            val hist = dao.observeHistory().first().map { it.toVideoItem() }
+                            hist.filter { subs.contains(it.channel) }.map { it.toMediaItem() }
+                        }
                     }.getOrDefault(emptyList())
+                    "cat_night_drive" -> runCatching { innerTube.search("night drive music 4k") }
+                        .getOrDefault(emptyList()).map { it.toMediaItem() }
+                    "cat_music" -> runCatching { innerTube.search("top music live mix") }
+                        .getOrDefault(emptyList()).map { it.toMediaItem() }
+                    "cat_podcasts" -> runCatching { innerTube.search("podcast interview") }
+                        .getOrDefault(emptyList()).map { it.toMediaItem() }
                     else -> runCatching { innerTube.fetchHomeFeed() }
                         .getOrDefault(emptyList())
                         .map { it.toMediaItem() }
@@ -158,7 +182,16 @@ class RoadiePlaybackService : MediaLibraryService() {
             serviceScope.launch {
                 val resolved = resolveMediaItemsList(mediaItems)
                 val safeIndex = if (startIndex in resolved.indices) startIndex else 0
-                future.set(MediaSession.MediaItemsWithStartPosition(resolved, safeIndex, startPositionMs))
+                val firstId = resolved.getOrNull(safeIndex)?.mediaId
+                val resumeMs = if (startPositionMs <= 0L && !firstId.isNullOrBlank()) {
+                    val saved = runCatching {
+                        RoadieDatabase.get(applicationContext).dao().getLastPosition(firstId)
+                    }.getOrNull() ?: 0L
+                    if (saved > 5000L) saved else startPositionMs
+                } else {
+                    startPositionMs
+                }
+                future.set(MediaSession.MediaItemsWithStartPosition(resolved, safeIndex, resumeMs))
             }
             return future
         }
@@ -191,6 +224,25 @@ class RoadiePlaybackService : MediaLibraryService() {
                         val stream = res.stream
                         resolvedCache[stream.videoId] = stream
                         fallbackAttempted.remove(stream.videoId)
+                        serviceScope.launch {
+                            sponsorCache[stream.videoId] = sponsorBlock.fetchSegments(stream.videoId)
+                        }
+                        serviceScope.launch {
+                            val dao = RoadieDatabase.get(applicationContext).dao()
+                            val saved = dao.getLastPosition(stream.videoId) ?: 0L
+                            dao.upsertHistory(
+                                WatchHistoryEntity(
+                                    videoId = stream.videoId,
+                                    title = stream.title,
+                                    channel = stream.channel,
+                                    thumbnailUrl = stream.thumbnailUrl,
+                                    durationText = "",
+                                    viewCountText = "",
+                                    watchedAtMs = System.currentTimeMillis(),
+                                    lastPositionMs = saved
+                                )
+                            )
+                        }
                         buildPlayableItem(item, stream, preferAudioOnly = true)
                     }
                     is StreamResult.Error -> {
@@ -250,6 +302,51 @@ class RoadiePlaybackService : MediaLibraryService() {
             .build()
 
         player.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                val id = mediaItem?.mediaId?.takeIf { it.isNotBlank() } ?: return
+                if (player.mediaItemCount <= 1) {
+                    val title = mediaItem.mediaMetadata.title?.toString().orEmpty()
+                    val channel = mediaItem.mediaMetadata.artist?.toString().orEmpty()
+                    serviceScope.launch {
+                        val related = innerTube.fetchRelated(id, title, channel).take(8)
+                        if (related.isNotEmpty()) {
+                            val items = related.map { it.toMediaItem() }
+                            withContext(Dispatchers.Main) {
+                                if (player.currentMediaItem?.mediaId == id && player.mediaItemCount <= 1) {
+                                    player.addMediaItems(items)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                tickerJob?.cancel()
+                if (!isPlaying) return
+                tickerJob = serviceScope.launch {
+                    var tick = 0
+                    while (isActive) {
+                        delay(500L)
+                        val (mediaId, pos, playing) = withContext(Dispatchers.Main) {
+                            Triple(player.currentMediaItem?.mediaId, player.currentPosition, player.isPlaying)
+                        }
+                        if (!playing || mediaId.isNullOrBlank()) continue
+                        val segments = sponsorCache[mediaId].orEmpty()
+                        val hit = segments.firstOrNull { pos in it.startMs until (it.endMs - 400L) }
+                        if (hit != null) {
+                            withContext(Dispatchers.Main) {
+                                player.seekTo(hit.endMs)
+                            }
+                        }
+                        if (++tick % 10 == 0 && pos > 1000L) {
+                            RoadieDatabase.get(applicationContext).dao()
+                                .updatePosition(mediaId, pos, System.currentTimeMillis())
+                        }
+                    }
+                }
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 val current = player.currentMediaItem ?: return
                 val id = current.mediaId
@@ -271,6 +368,7 @@ class RoadiePlaybackService : MediaLibraryService() {
         mediaLibrarySession
 
     override fun onDestroy() {
+        tickerJob?.cancel()
         mediaLibrarySession?.run {
             player.release()
             release()

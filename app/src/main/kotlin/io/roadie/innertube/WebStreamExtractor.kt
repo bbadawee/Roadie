@@ -111,33 +111,24 @@ object WebStreamExtractor {
                     val u = request?.url?.toString().orEmpty()
                     if (u.contains("googlevideo.com/videoplayback")) {
                         val cleaned = stripRangeParam(u)
+                        android.util.Log.i("RoadieDebug", "WV intercept: ${cleaned.take(120)}")
                         when {
-                            u.contains("mime=video") -> {
+                            u.contains("mime=video%2Fmp4") || u.contains("mime=video/mp4") -> {
                                 if (capturedVideoUrl == null) capturedVideoUrl = cleaned
                             }
-                            u.contains("mime=audio") -> {
+                            u.contains("mime=audio%2Fmp4") || u.contains("mime=audio/mp4") -> {
                                 if (capturedAudioUrl == null) capturedAudioUrl = cleaned
                             }
                         }
                         val vUrl = capturedVideoUrl
                         val aUrl = capturedAudioUrl
-                        val isMuxed = u.contains("itag=18") || u.contains("itag=22")
-                        if (!result.isCompleted && vUrl != null && (aUrl != null || isMuxed)) {
-                            android.util.Log.i("RoadieDebug", "WebStreamExtractor CAPTURED v=${vUrl.take(70)} a=${aUrl?.take(40)}")
-                            val base = metaSnapshot ?: ResolvedStream(
-                                videoId = videoId,
-                                title = "YouTube Video",
-                                channel = "",
-                                streamUrl = vUrl,
-                                thumbnailUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
-                            )
+                        val meta = metaSnapshot
+                        if (!result.isCompleted && vUrl != null && meta != null) {
                             result.complete(
-                                base.copy(
+                                meta.copy(
                                     streamUrl = vUrl,
                                     audioUrl = aUrl,
-                                    isHls = false,
-                                    clientName = "WEB_EXTRACTOR",
-                                    userAgent = webUserAgent
+                                    isHls = false
                                 )
                             )
                         }

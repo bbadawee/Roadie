@@ -117,6 +117,24 @@ class InnerTubeClient(
         search("night drive music 4k")
     }
 
+    suspend fun fetchSubscriptionsFeed(): List<VideoItem> = withContext(Dispatchers.IO) {
+        val body = """
+            {
+              "context": {
+                "client": {
+                  "clientName": "WEB",
+                  "clientVersion": "2.20250312.01.00",
+                  "hl": "en",
+                  "gl": "US"
+                }
+              },
+              "browseId": "FEsubscriptions"
+            }
+        """.trimIndent()
+        val root = post("https://www.youtube.com/youtubei/v1/browse", body) ?: return@withContext emptyList()
+        extractVideos(root).distinctBy { it.id }
+    }
+
     suspend fun search(query: String): List<VideoItem> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return@withContext emptyList()
