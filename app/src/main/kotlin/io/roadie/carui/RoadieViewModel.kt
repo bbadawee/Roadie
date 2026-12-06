@@ -17,6 +17,7 @@ import io.roadie.data.SubscriptionImporter
 import io.roadie.data.WatchHistoryEntity
 import io.roadie.innertube.DeArrowClient
 import io.roadie.innertube.InnerTubeClient
+import io.roadie.innertube.NewPipeStreamResolver
 import io.roadie.innertube.ResolvedStream
 import io.roadie.innertube.SponsorBlockClient
 import io.roadie.innertube.SponsorSegment
@@ -123,6 +124,9 @@ class RoadieViewModel(
     val state: StateFlow<RoadieUiState> = _state.asStateFlow()
 
     init {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            NewPipeStreamResolver.warmUp()
+        }
         loadHome()
         if (_state.value.googleAccount != null) {
             syncGoogleLibrary()
@@ -531,6 +535,21 @@ class RoadieViewModel(
                             resumePositionMs = savedPos,
                             loadingStream = false
                         )
+                    }
+                    if (finalStream.relatedVideos.isEmpty()) {
+                        launch {
+                            val related = client.fetchRelated(video.id, finalStream.title, finalStream.channel)
+                            if (related.isNotEmpty()) {
+                                _state.update { state ->
+                                    val cur = state.currentStream
+                                    if (cur != null && cur.videoId == video.id) {
+                                        state.copy(currentStream = cur.copy(relatedVideos = related))
+                                    } else {
+                                        state
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 is StreamResult.Error -> _state.update {

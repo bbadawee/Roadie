@@ -57,6 +57,10 @@ object NewPipeStreamResolver {
         }
     }
 
+    fun warmUp() {
+        runCatching { ensureInit() }
+    }
+
     private fun ensureInit() {
         if (!initialized) {
             synchronized(this) {

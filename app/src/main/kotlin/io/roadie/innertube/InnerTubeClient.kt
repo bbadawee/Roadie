@@ -146,13 +146,8 @@ class InnerTubeClient(
 
         if ("NEWPIPE" !in skipClientNames) {
             NewPipeStreamResolver.resolve(videoId)?.let { npStream ->
-                if (isUrlReachable(npStream.streamUrl, null)) {
-                    val related = fetchRelated(videoId, npStream.title, npStream.channel)
-                    android.util.Log.i("RoadieDebug", "NewPipe OK hls=${npStream.isHls} url=${npStream.streamUrl.take(80)}")
-                    return@withContext StreamResult.Success(npStream.copy(relatedVideos = related))
-                } else {
-                    android.util.Log.w("RoadieDebug", "NewPipe URL unreachable")
-                }
+                android.util.Log.i("RoadieDebug", "NewPipe OK hls=${npStream.isHls} url=${npStream.streamUrl.take(80)}")
+                return@withContext StreamResult.Success(npStream)
             }
         }
 
@@ -356,7 +351,7 @@ class InnerTubeClient(
         )
     }
 
-    private suspend fun fetchRelated(videoId: String, title: String, channel: String): List<VideoItem> {
+    suspend fun fetchRelated(videoId: String, title: String, channel: String): List<VideoItem> = withContext(Dispatchers.IO) {
         val nextBody = """
             {
               "context": {
@@ -376,9 +371,9 @@ class InnerTubeClient(
         } else {
             emptyList()
         }
-        if (fromNext.isNotEmpty()) return fromNext
+        if (fromNext.isNotEmpty()) return@withContext fromNext
         val query = channel.ifBlank { title.take(40) }
-        return search(query).filter { it.id != videoId }.take(15)
+        search(query).filter { it.id != videoId }.take(15)
     }
 
     private fun isUrlReachable(url: String, userAgent: String?): Boolean {
@@ -520,8 +515,9 @@ class InnerTubeClient(
 
         val thumbVm = obj["contentImage"]?.jsonObject?.get("thumbnailViewModel")?.jsonObject
         val rawThumb = thumbVm?.get("image")?.jsonObject
-            ?.get("sources")?.jsonArray?.lastOrNull()?.jsonObject
-            ?.get("url")?.jsonPrimitive?.contentOrNull
+            ?.get("sources")?.jsonArray?.firstOrNull { src ->
+                src.jsonObject["url"]?.jsonPrimitive?.contentOrNull?.startsWith("http") == true
+            }?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull
         val thumb = when {
             rawThumb.isNullOrBlank() -> "https://i.ytimg.com/vi/$id/hqdefault.jpg"
             rawThumb.startsWith("//") -> "https:$rawThumb"

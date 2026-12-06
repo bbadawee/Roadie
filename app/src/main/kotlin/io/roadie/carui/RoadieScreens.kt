@@ -1064,11 +1064,19 @@ private fun YouTubeVideoTile(
                 )
                 .background(CarColors.Surface)
         ) {
+            var useFallbackThumb by remember(video.id) { mutableStateOf(false) }
             AsyncImage(
                 model = ImageRequest.Builder(context)
-                    .data(video.thumbnailUrl)
+                    .data(
+                        if (useFallbackThumb || video.thumbnailUrl.isBlank()) {
+                            "https://i.ytimg.com/vi/${video.id}/hqdefault.jpg"
+                        } else {
+                            video.thumbnailUrl
+                        }
+                    )
                     .crossfade(true)
                     .build(),
+                onError = { useFallbackThumb = true },
                 contentDescription = video.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
