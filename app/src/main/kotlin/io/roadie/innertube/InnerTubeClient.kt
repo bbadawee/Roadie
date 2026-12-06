@@ -6,6 +6,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -49,6 +50,8 @@ class InnerTubeClient(
     private val http: OkHttpClient = InnerTubeHttp.client
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+    @Volatile
+    private var cachedVisitorData: String? = null
 
     private data class PlayerClientProfile(
         val clientName: String,
@@ -63,6 +66,11 @@ class InnerTubeClient(
             clientVersion = "1.60.19",
             extraFields = """"deviceMake": "Oculus", "deviceModel": "Quest 3", "androidSdkVersion": 32,""",
             userAgent = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+        ),
+        PlayerClientProfile(
+            clientName = "WEB_EMBEDDED_PLAYER",
+            clientVersion = "1.20250312.01.00",
+            extraFields = """"platform": "DESKTOP","""
         ),
         PlayerClientProfile(
             clientName = "IOS",
@@ -126,6 +134,11 @@ class InnerTubeClient(
     ): StreamResult = withContext(Dispatchers.IO) {
         var lastError = "Failed to resolve playback stream."
 
+        val visitorField = cachedVisitorData?.let {
+            val escaped = it.replace("\\", "\\\\").replace("\"", "\\\"")
+            """"visitorData": "$escaped","""
+        }.orEmpty()
+
         for (profile in playerProfiles) {
             if (profile.clientName in skipClientNames) continue
             val body = """
@@ -135,6 +148,7 @@ class InnerTubeClient(
                       "clientName": "${profile.clientName}",
                       "clientVersion": "${profile.clientVersion}",
                       ${profile.extraFields}
+                      $visitorField
                       "hl": "en",
                       "gl": "US"
                     }
@@ -153,6 +167,7 @@ class InnerTubeClient(
                 is StreamResult.Success -> {
                     val s = parsed.stream
                     val streamReachable = isUrlReachable(s.streamUrl, profile.userAgent)
+                    android.util.Log.i("RoadieDebug", "profile=${profile.clientName} hls=${s.isHls} reachable=$streamReachable url=${s.streamUrl.take(90)}")
                     if (!streamReachable) {
                         lastError = "Stream returned HTTP error (${profile.clientName})."
                         continue
@@ -169,11 +184,111 @@ class InnerTubeClient(
                     )
                 }
                 is StreamResult.Error -> {
+                    android.util.Log.w("RoadieDebug", "profile=${profile.clientName} error=${parsed.reason}")
                     lastError = parsed.reason
                 }
             }
         }
-        StreamResult.Error(lastError)
+        if (skipClientNames.isEmpty() || "PIPED" !in skipClientNames) {
+            resolveViaPiped(videoId)?.let { pipedStream ->
+                val related = fetchRelated(videoId, pipedStream.title, pipedStream.channel)
+                return@withContext StreamResult.Success(pipedStream.copy(relatedVideos = related))
+            }
+        }
+        val (metaTitle, metaChannel) = fetchOEmbedMeta(videoId)
+        val related = fetchRelated(videoId, metaTitle, metaChannel)
+        val fallbackUrl = "https://m.youtube.com/watch?v=$videoId"
+        StreamResult.Success(
+            ResolvedStream(
+                videoId = videoId,
+                title = metaTitle,
+                channel = metaChannel,
+                streamUrl = fallbackUrl,
+                useWebFallback = true,
+                clientName = "WEB_FALLBACK",
+                thumbnailUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
+                relatedVideos = related
+            )
+        )
+    }
+
+    private fun fetchOEmbedMeta(videoId: String): Pair<String, String> {
+        val req = Request.Builder()
+            .url("https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=$videoId&format=json")
+            .get()
+            .build()
+        return runCatching {
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use "YouTube Video" to ""
+                val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                val title = obj["title"]?.jsonPrimitive?.contentOrNull ?: "YouTube Video"
+                val author = obj["author_name"]?.jsonPrimitive?.contentOrNull ?: ""
+                title to author
+            }
+        }.getOrDefault("YouTube Video" to "")
+    }
+
+    private fun resolveViaPiped(videoId: String): ResolvedStream? {
+        val instances = listOf(
+            "https://api.piped.private.coffee",
+            "https://pipedapi.kavin.rocks"
+        )
+        for (base in instances) {
+            val request = Request.Builder()
+                .url("$base/streams/$videoId")
+                .header("User-Agent", "Roadie/0.4.5")
+                .get()
+                .build()
+            val raw = runCatching {
+                http.newCall(request).execute().use { resp ->
+                    android.util.Log.i("RoadieDebug", "piped $base code=${resp.code}")
+                    if (!resp.isSuccessful) return@use null
+                    resp.body?.string()
+                }
+            }.getOrNull() ?: continue
+
+            val parsed = runCatching {
+                val obj = json.parseToJsonElement(raw).jsonObject
+                val title = obj["title"]?.jsonPrimitive?.contentOrNull ?: "Untitled"
+                val channel = obj["uploader"]?.jsonPrimitive?.contentOrNull ?: ""
+                val thumb = obj["thumbnailUrl"]?.jsonPrimitive?.contentOrNull
+                    ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+                val hls = obj["hls"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                val muxedMp4 = obj["videoStreams"]?.jsonArray
+                    ?.map { it.jsonObject }
+                    ?.firstOrNull { stream ->
+                        val videoOnly = stream["videoOnly"]?.jsonPrimitive?.booleanOrNull ?: true
+                        val mime = stream["mimeType"]?.jsonPrimitive?.contentOrNull ?: ""
+                        val url = stream["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        !videoOnly && mime.startsWith("video/mp4") && url.isNotBlank()
+                    }
+                    ?.get("url")?.jsonPrimitive?.contentOrNull
+                val audioMp4 = obj["audioStreams"]?.jsonArray
+                    ?.map { it.jsonObject }
+                    ?.firstOrNull { stream ->
+                        val mime = stream["mimeType"]?.jsonPrimitive?.contentOrNull ?: ""
+                        val url = stream["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        mime.startsWith("audio/mp4") && url.isNotBlank()
+                    }
+                    ?.get("url")?.jsonPrimitive?.contentOrNull
+                val playUrl = muxedMp4 ?: hls ?: return@runCatching null
+                val ok = isUrlReachable(playUrl, null)
+                android.util.Log.i("RoadieDebug", "piped playUrl=${playUrl.take(70)} ok=$ok")
+                if (!ok) return@runCatching null
+                ResolvedStream(
+                    videoId = videoId,
+                    title = title,
+                    channel = channel,
+                    streamUrl = playUrl,
+                    audioUrl = audioMp4?.takeIf { isUrlReachable(it, null) },
+                    isHls = muxedMp4 == null && hls != null,
+                    clientName = "PIPED",
+                    thumbnailUrl = thumb
+                )
+            }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        return null
     }
 
     internal fun parsePlayerResponse(videoId: String, root: JsonObject): StreamResult {
@@ -262,7 +377,7 @@ class InnerTubeClient(
         val builder = Request.Builder()
             .url(url)
             .get()
-            .header("Range", "bytes=0-1023")
+            .header("Range", "bytes=0-")
         if (userAgent != null) {
             builder.header("User-Agent", userAgent)
         }
@@ -287,7 +402,11 @@ class InnerTubeClient(
             http.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return null
                 val raw = response.body?.string() ?: return null
-                json.parseToJsonElement(raw).jsonObject
+                val obj = json.parseToJsonElement(raw).jsonObject
+                obj["responseContext"]?.jsonObject?.get("visitorData")?.jsonPrimitive?.contentOrNull
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { cachedVisitorData = it }
+                obj
             }
         }.getOrNull()
     }

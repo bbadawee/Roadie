@@ -257,6 +257,8 @@ fun RoadieApp(
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 val httpCode = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+                val cur = viewModel.state.value.currentStream
+                android.util.Log.e("RoadieDebug", "onPlayerError client=${cur?.clientName} hls=${cur?.isHls} code=${error.errorCodeName} http=$httpCode msg=${error.message}")
                 val detail = if (httpCode != null) {
                     "Playback error (${error.errorCodeName}, HTTP $httpCode)"
                 } else {
@@ -288,6 +290,11 @@ fun RoadieApp(
     LaunchedEffect(state.currentStream?.videoId, state.currentStream?.streamUrl, state.isParkedMode, state.audioOnlyMode, player) {
         val activePlayer = player ?: return@LaunchedEffect
         val stream = state.currentStream ?: return@LaunchedEffect
+        if (stream.useWebFallback) {
+            activePlayer.stop()
+            activePlayer.clearMediaItems()
+            return@LaunchedEffect
+        }
         httpFactory.setUserAgent(stream.userAgent)
         val useAudioOnly = (!state.isParkedMode || state.audioOnlyMode) && !stream.audioUrl.isNullOrBlank()
         val targetUri = if (useAudioOnly) stream.audioUrl!! else stream.streamUrl
@@ -1154,7 +1161,51 @@ private fun YouTubeWatchView(
                     .background(Color.Black),
                 contentAlignment = Alignment.Center
             ) {
-                if (showVideoSurface) {
+                if (showVideoSurface && stream.useWebFallback) {
+                    AndroidView(
+                        factory = { ctx ->
+                            android.webkit.WebView(ctx).apply {
+                                setBackgroundColor(android.graphics.Color.BLACK)
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                settings.mediaPlaybackRequiresUserGesture = false
+                                settings.useWideViewPort = true
+                                settings.loadWithOverviewMode = true
+                                webChromeClient = android.webkit.WebChromeClient()
+                                webViewClient = object : android.webkit.WebViewClient() {
+                                    override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
+                                        super.onPageFinished(view, url)
+                                        view?.evaluateJavascript(
+                                            """
+                                            (function(){
+                                              var style = document.getElementById('roadie-clean-style');
+                                              if (!style) {
+                                                style = document.createElement('style');
+                                                style.id = 'roadie-clean-style';
+                                                style.textContent = 'ytm-mobile-topbar-renderer,header,.related-chips-slot-wrapper,ytm-single-column-watch-next-results-renderer > ytm-item-section-renderer,#below,ytm-slim-video-metadata-section-renderer,ytm-engagement-panel-section-list-renderer{display:none!important;} #player-container-id,.player-container{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;z-index:9999!important;background:#000!important;} video{width:100vw!important;height:100vh!important;object-fit:contain!important;}';
+                                                document.head.appendChild(style);
+                                              }
+                                              var v = document.querySelector('video');
+                                              if (v) { v.muted = false; v.play().catch(function(){}); }
+                                              var unmute = document.querySelector('.ytp-unmute, button[aria-label*="Unmute" i]');
+                                              if (unmute) { unmute.click(); }
+                                            })();
+                                            """.trimIndent(),
+                                            null
+                                        )
+                                    }
+                                }
+                                loadFallbackUrl(this, stream.streamUrl)
+                            }
+                        },
+                        update = { webView ->
+                            if (webView.tag != stream.streamUrl) {
+                                loadFallbackUrl(webView, stream.streamUrl)
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else if (showVideoSurface) {
                     AndroidView(
                         factory = { ctx ->
                             PlayerView(ctx).apply {
@@ -1602,6 +1653,11 @@ private fun YouTubeWatchView(
             upNextColumn(Modifier.fillMaxWidth().weight(1f))
         }
     }
+}
+
+private fun loadFallbackUrl(webView: android.webkit.WebView, url: String) {
+    webView.tag = url
+    webView.loadUrl(url)
 }
 
 @Composable
