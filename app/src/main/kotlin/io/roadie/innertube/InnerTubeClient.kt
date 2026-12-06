@@ -10,21 +10,43 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.util.concurrent.TimeUnit
+
+/**
+ * Shared OkHttpClient preferring IPv4 so signed googlevideo.com URLs (&ip=...)
+ * stay bound to the exact same IP family across InnerTube and Media3 ExoPlayer.
+ */
+object InnerTubeHttp {
+    private val ipv4FirstDns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val all = Dns.SYSTEM.lookup(hostname)
+            val v4 = all.filterIsInstance<Inet4Address>()
+            return v4.ifEmpty { all }
+        }
+    }
+
+    val client: OkHttpClient = OkHttpClient.Builder()
+        .dns(ipv4FirstDns)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+}
 
 /**
  * Clean-room InnerTube API client for Browse, Search, and Player resolution.
  * Avoids Google Play Services and HTML scraping; parses structured JSON responses.
  */
 class InnerTubeClient(
-    private val http: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .build()
+    private val http: OkHttpClient = InnerTubeHttp.client
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -39,7 +61,8 @@ class InnerTubeClient(
         PlayerClientProfile(
             clientName = "ANDROID_VR",
             clientVersion = "1.60.19",
-            extraFields = """"deviceMake": "Oculus", "deviceModel": "Quest 3", "androidSdkVersion": 32,"""
+            extraFields = """"deviceMake": "Oculus", "deviceModel": "Quest 3", "androidSdkVersion": 32,""",
+            userAgent = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
         ),
         PlayerClientProfile(
             clientName = "IOS",
@@ -139,6 +162,7 @@ class InnerTubeClient(
                     return@withContext StreamResult.Success(
                         s.copy(
                             audioUrl = verifiedAudio,
+                            clientName = profile.clientName,
                             userAgent = profile.userAgent,
                             relatedVideos = related
                         )

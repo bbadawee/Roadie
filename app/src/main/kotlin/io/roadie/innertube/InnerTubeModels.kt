@@ -31,6 +31,7 @@ data class ResolvedStream(
     val streamUrl: String,
     val audioUrl: String? = null,
     val isHls: Boolean = false,
+    val clientName: String = "",
     val userAgent: String? = null,
     val thumbnailUrl: String = "",
     val chapters: List<VideoChapter> = emptyList(),

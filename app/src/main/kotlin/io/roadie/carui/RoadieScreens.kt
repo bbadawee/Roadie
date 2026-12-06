@@ -124,7 +124,8 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -216,14 +217,14 @@ fun RoadieApp(
         }
     }
 
+    val httpFactory = remember { OkHttpDataSource.Factory(io.roadie.innertube.InnerTubeHttp.client) }
+
     DisposableEffect(context) {
         val uxMonitor = CarUxMonitor(context) { restricted ->
             viewModel.setDrivingRestricted(restricted)
         }
         uxMonitor.start()
 
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
         val renderersFactory = DefaultRenderersFactory(context)
             .setEnableDecoderFallback(true)
         val audioAttributes = AudioAttributes.Builder()
@@ -255,12 +256,13 @@ fun RoadieApp(
             }
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                val stream = state.currentStream
-                if (stream != null && stream.isHls) {
-                    viewModel.fallbackCurrentVideoToProgressive()
+                val httpCode = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+                val detail = if (httpCode != null) {
+                    "Playback error (${error.errorCodeName}, HTTP $httpCode)"
                 } else {
-                    viewModel.reportPlaybackError("Playback error (${error.errorCodeName})")
+                    "Playback error (${error.errorCodeName})"
                 }
+                viewModel.fallbackNextClient(detail)
             }
         }
         activePlayer?.addListener(listener)
@@ -286,6 +288,7 @@ fun RoadieApp(
     LaunchedEffect(state.currentStream?.videoId, state.currentStream?.streamUrl, state.isParkedMode, state.audioOnlyMode, player) {
         val activePlayer = player ?: return@LaunchedEffect
         val stream = state.currentStream ?: return@LaunchedEffect
+        httpFactory.setUserAgent(stream.userAgent)
         val useAudioOnly = (!state.isParkedMode || state.audioOnlyMode) && !stream.audioUrl.isNullOrBlank()
         val targetUri = if (useAudioOnly) stream.audioUrl!! else stream.streamUrl
         val mime = when {

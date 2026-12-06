@@ -14,8 +14,8 @@ android {
         applicationId = "io.roadie.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.4.3"
+        versionCode = 8
+        versionName = "0.4.4"
     }
 
     buildTypes {
@@ -58,6 +58,7 @@ dependencies {
     implementation(libs.androidx.media3.ui)
     implementation(libs.androidx.media3.session)
     implementation(libs.androidx.media3.hls)
+    implementation(libs.androidx.media3.datasource.okhttp)
 
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
