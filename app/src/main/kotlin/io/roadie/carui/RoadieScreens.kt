@@ -219,6 +219,15 @@ fun RoadieApp(
     }
 
     val httpFactory = remember { OkHttpDataSource.Factory(io.roadie.innertube.InnerTubeHttp.client) }
+    val webHttpFactory = remember {
+        OkHttpDataSource.Factory(io.roadie.innertube.InnerTubeHttp.systemDnsClient)
+            .setDefaultRequestProperties(
+                mapOf(
+                    "Referer" to "https://m.youtube.com/",
+                    "Origin" to "https://m.youtube.com"
+                )
+            )
+    }
 
     DisposableEffect(context) {
         val uxMonitor = CarUxMonitor(context) { restricted ->
@@ -232,8 +241,16 @@ fun RoadieApp(
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
+        val routingFactory = androidx.media3.datasource.DataSource.Factory {
+            val active = viewModel.state.value.currentStream
+            if (active?.clientName == "WEB_EXTRACTOR") {
+                webHttpFactory.createDataSource()
+            } else {
+                httpFactory.createDataSource()
+            }
+        }
         val localPlayer = ExoPlayer.Builder(context, renderersFactory)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(routingFactory))
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
             .build()
@@ -297,6 +314,7 @@ fun RoadieApp(
             return@LaunchedEffect
         }
         httpFactory.setUserAgent(stream.userAgent)
+        webHttpFactory.setUserAgent(stream.userAgent)
         val useAudioOnly = state.audioOnlyMode && !stream.audioUrl.isNullOrBlank()
         val targetUri = if (useAudioOnly) stream.audioUrl!! else stream.streamUrl
         val mime = when {
@@ -326,7 +344,22 @@ fun RoadieApp(
                     .build()
             )
             .build()
-        activePlayer.setMediaItem(item)
+        val mediaFactory = DefaultMediaSourceFactory(
+            if (stream.clientName == "WEB_EXTRACTOR") webHttpFactory else httpFactory
+        )
+        if (!useAudioOnly && !stream.isHls && stream.clientName == "WEB_EXTRACTOR" && !stream.audioUrl.isNullOrBlank()) {
+            val videoSource = mediaFactory.createMediaSource(
+                MediaItem.Builder().setUri(stream.streamUrl).setMediaId(stream.videoId).build()
+            )
+            val audioSource = mediaFactory.createMediaSource(
+                MediaItem.Builder().setUri(stream.audioUrl).setMediaId("${stream.videoId}_audio").build()
+            )
+            (activePlayer as? ExoPlayer)?.setMediaSource(
+                androidx.media3.exoplayer.source.MergingMediaSource(videoSource, audioSource)
+            ) ?: activePlayer.setMediaItem(item)
+        } else {
+            activePlayer.setMediaItem(item)
+        }
         activePlayer.prepare()
         if (resumePos > 5000L) {
             activePlayer.seekTo(resumePos)
@@ -1180,66 +1213,7 @@ private fun YouTubeWatchView(
                     .background(Color.Black),
                 contentAlignment = Alignment.Center
             ) {
-                if (showVideoSurface && stream.useWebFallback) {
-                    AndroidView(
-                        factory = { ctx ->
-                            android.webkit.WebView(ctx).apply {
-                                setBackgroundColor(android.graphics.Color.BLACK)
-                                settings.javaScriptEnabled = true
-                                settings.domStorageEnabled = true
-                                settings.mediaPlaybackRequiresUserGesture = false
-                                settings.useWideViewPort = true
-                                settings.loadWithOverviewMode = true
-                                if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
-                                    androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
-                                        this,
-                                        io.roadie.innertube.WebStreamExtractor.AD_AND_PLAYER_HOOK_JS,
-                                        setOf("https://m.youtube.com", "https://www.youtube.com")
-                                    )
-                                }
-                                webChromeClient = android.webkit.WebChromeClient()
-                                webViewClient = object : android.webkit.WebViewClient() {
-                                    override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
-                                        super.onPageFinished(view, url)
-                                        view?.evaluateJavascript(
-                                            """
-                                            (function(){
-                                              var style = document.getElementById('roadie-clean-style');
-                                              if (!style) {
-                                                style = document.createElement('style');
-                                                style.id = 'roadie-clean-style';
-                                                style.textContent = 'ytm-mobile-topbar-renderer,header,ytm-single-column-watch-next-results-renderer,.related-chips-slot-wrapper,ytm-engagement-panel-section-list-renderer{display:none!important;} #player-container-id,.player-container{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;z-index:9999!important;background:#000!important;} video{width:100vw!important;height:100vh!important;object-fit:contain!important;}';
-                                                document.head.appendChild(style);
-                                              }
-                                              var tries = 0;
-                                              var t = setInterval(function(){
-                                                var v = document.querySelector('video');
-                                                if (v) { v.muted = false; v.play().catch(function(){}); }
-                                                var unmute = document.querySelector('.ytp-unmute, button[aria-label*="Unmute" i]');
-                                                if (unmute) { unmute.click(); }
-                                                if (++tries >= 10) clearInterval(t);
-                                              }, 500);
-                                            })();
-                                            """.trimIndent(),
-                                            null
-                                        )
-                                    }
-                                }
-                                loadFallbackUrl(this, stream.streamUrl)
-                            }
-                        },
-                        update = { webView ->
-                            if (webView.tag != stream.streamUrl) {
-                                loadFallbackUrl(webView, stream.streamUrl)
-                            }
-                            webView.evaluateJavascript(
-                                "(function(){var v=document.querySelector('video');if(v){v.playbackRate=$playbackSpeed;}})();",
-                                null
-                            )
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else if (showVideoSurface) {
+                if (showVideoSurface) {
                     AndroidView(
                         factory = { ctx ->
                             PlayerView(ctx).apply {

@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.WebViewCompat
@@ -66,6 +67,7 @@ object WebStreamExtractor {
     ): ResolvedStream? = withTimeoutOrNull(10_000L) {
         val result = CompletableDeferred<ResolvedStream?>()
         val mainHandler = Handler(Looper.getMainLooper())
+        val webUserAgent = runCatching { WebSettings.getDefaultUserAgent(context.applicationContext) }.getOrNull()
         var webView: WebView? = null
 
         withContext(Dispatchers.Main) {
@@ -76,13 +78,18 @@ object WebStreamExtractor {
             wv.settings.mediaPlaybackRequiresUserGesture = true
             CookieManager.getInstance().setAcceptCookie(true)
 
+            val capturedMeta = CompletableDeferred<ResolvedStream?>()
+            var metaSnapshot: ResolvedStream? = null
+            var capturedVideoUrl: String? = null
+            var capturedAudioUrl: String? = null
+
             val bridge = object {
                 @JavascriptInterface
                 fun onPlayerJson(rawJson: String) {
-                    if (result.isCompleted) return
-                    val parsed = parseCapturedPlayerJson(videoId, rawJson)
-                    if (parsed != null) {
-                        result.complete(parsed)
+                    val parsed = parseCapturedPlayerJson(videoId, rawJson, webUserAgent)
+                    if (parsed != null && metaSnapshot == null) {
+                        metaSnapshot = parsed
+                        if (!capturedMeta.isCompleted) capturedMeta.complete(parsed)
                     }
                 }
             }
@@ -97,15 +104,57 @@ object WebStreamExtractor {
             }
 
             wv.webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: android.webkit.WebResourceRequest?
+                ): android.webkit.WebResourceResponse? {
+                    val u = request?.url?.toString().orEmpty()
+                    if (u.contains("googlevideo.com/videoplayback")) {
+                        val cleaned = stripRangeParam(u)
+                        when {
+                            u.contains("mime=video") -> {
+                                if (capturedVideoUrl == null) capturedVideoUrl = cleaned
+                            }
+                            u.contains("mime=audio") -> {
+                                if (capturedAudioUrl == null) capturedAudioUrl = cleaned
+                            }
+                        }
+                        val vUrl = capturedVideoUrl
+                        val aUrl = capturedAudioUrl
+                        val isMuxed = u.contains("itag=18") || u.contains("itag=22")
+                        if (!result.isCompleted && vUrl != null && (aUrl != null || isMuxed)) {
+                            android.util.Log.i("RoadieDebug", "WebStreamExtractor CAPTURED v=${vUrl.take(70)} a=${aUrl?.take(40)}")
+                            val base = metaSnapshot ?: ResolvedStream(
+                                videoId = videoId,
+                                title = "YouTube Video",
+                                channel = "",
+                                streamUrl = vUrl,
+                                thumbnailUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+                            )
+                            result.complete(
+                                base.copy(
+                                    streamUrl = vUrl,
+                                    audioUrl = aUrl,
+                                    isHls = false,
+                                    clientName = "WEB_EXTRACTOR",
+                                    userAgent = webUserAgent
+                                )
+                            )
+                        }
+                    }
+                    return super.shouldInterceptRequest(view, request)
+                }
+
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     if (result.isCompleted) return
                     view?.evaluateJavascript(
-                        "(function(){ if(window.ytInitialPlayerResponse && window.RoadieBridge){ window.RoadieBridge.onPlayerJson(JSON.stringify(window.ytInitialPlayerResponse)); } })();",
+                        "(function(){ if(window.ytInitialPlayerResponse && window.RoadieBridge){ window.RoadieBridge.onPlayerJson(JSON.stringify(window.ytInitialPlayerResponse)); } var v=document.querySelector('video'); if(v){ v.muted=true; v.play().catch(function(){}); } })();",
                         null
                     )
                 }
             }
+            wv.settings.mediaPlaybackRequiresUserGesture = false
             wv.loadUrl("https://m.youtube.com/watch?v=$videoId")
         }
 
@@ -121,7 +170,16 @@ object WebStreamExtractor {
         }
     }
 
-    internal fun parseCapturedPlayerJson(videoId: String, rawJson: String): ResolvedStream? = runCatching {
+    private fun stripRangeParam(url: String): String =
+        url.replace(Regex("[&?]range=[^&]*"), { m ->
+            if (m.value.startsWith("?")) "?" else ""
+        }).replace("?&", "?").trimEnd('?', '&')
+
+    internal fun parseCapturedPlayerJson(
+        videoId: String,
+        rawJson: String,
+        webUserAgent: String? = null
+    ): ResolvedStream? = runCatching {
         val root = json.parseToJsonElement(rawJson).jsonObject
         val streamingData = root["streamingData"]?.jsonObject ?: return@runCatching null
         val hlsUrl = streamingData["hlsManifestUrl"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
@@ -154,6 +212,7 @@ object WebStreamExtractor {
             audioUrl = audioUrl,
             isHls = hlsUrl != null,
             clientName = "WEB_EXTRACTOR",
+            userAgent = webUserAgent,
             thumbnailUrl = thumb,
             chapters = chapters
         )

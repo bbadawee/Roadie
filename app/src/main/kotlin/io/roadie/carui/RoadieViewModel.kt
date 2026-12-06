@@ -502,7 +502,11 @@ class RoadieViewModel(
                     val finalStream = if (result.stream.useWebFallback) {
                         val extracted = WebStreamExtractor.extractNativeStream(getApplication(), video.id)
                         if (extracted != null) {
-                            extracted.copy(relatedVideos = result.stream.relatedVideos)
+                            extracted.copy(
+                                title = if (extracted.title == "YouTube Video") result.stream.title else extracted.title,
+                                channel = extracted.channel.ifBlank { result.stream.channel },
+                                relatedVideos = result.stream.relatedVideos
+                            )
                         } else {
                             result.stream
                         }

@@ -24,3 +24,6 @@
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
 -dontwarn android.car.**
+-dontwarn org.schabi.newpipe.**
+-dontwarn org.mozilla.javascript.**
+-keep class org.schabi.newpipe.** { *; }

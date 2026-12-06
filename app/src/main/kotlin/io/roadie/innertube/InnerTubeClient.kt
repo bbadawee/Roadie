@@ -42,6 +42,13 @@ object InnerTubeHttp {
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
+
+    val systemDnsClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
 }
 
 /**
@@ -136,6 +143,18 @@ class InnerTubeClient(
     ): StreamResult = withContext(Dispatchers.IO) {
         var lastError = "Failed to resolve playback stream."
 
+        if ("NEWPIPE" !in skipClientNames) {
+            NewPipeStreamResolver.resolve(videoId)?.let { npStream ->
+                if (isUrlReachable(npStream.streamUrl, null)) {
+                    val related = fetchRelated(videoId, npStream.title, npStream.channel)
+                    android.util.Log.i("RoadieDebug", "NewPipe OK hls=${npStream.isHls} url=${npStream.streamUrl.take(80)}")
+                    return@withContext StreamResult.Success(npStream.copy(relatedVideos = related))
+                } else {
+                    android.util.Log.w("RoadieDebug", "NewPipe URL unreachable")
+                }
+            }
+        }
+
         val visitorField = cachedVisitorData?.let {
             val escaped = it.replace("\\", "\\\\").replace("\"", "\\\"")
             """"visitorData": "$escaped","""
@@ -197,21 +216,7 @@ class InnerTubeClient(
                 return@withContext StreamResult.Success(pipedStream.copy(relatedVideos = related))
             }
         }
-        val (metaTitle, metaChannel) = fetchOEmbedMeta(videoId)
-        val related = fetchRelated(videoId, metaTitle, metaChannel)
-        val fallbackUrl = "https://m.youtube.com/watch?v=$videoId"
-        StreamResult.Success(
-            ResolvedStream(
-                videoId = videoId,
-                title = metaTitle,
-                channel = metaChannel,
-                streamUrl = fallbackUrl,
-                useWebFallback = true,
-                clientName = "WEB_FALLBACK",
-                thumbnailUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
-                relatedVideos = related
-            )
-        )
+        StreamResult.Error(lastError)
     }
 
     private fun fetchOEmbedMeta(videoId: String): Pair<String, String> {
