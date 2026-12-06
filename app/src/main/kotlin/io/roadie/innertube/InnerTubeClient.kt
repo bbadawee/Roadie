@@ -37,15 +37,15 @@ class InnerTubeClient(
 
     private val playerProfiles = listOf(
         PlayerClientProfile(
+            clientName = "ANDROID_VR",
+            clientVersion = "1.60.19",
+            extraFields = """"deviceMake": "Oculus", "deviceModel": "Quest 3", "androidSdkVersion": 32,"""
+        ),
+        PlayerClientProfile(
             clientName = "IOS",
             clientVersion = "20.10.4",
             extraFields = """"deviceMake": "Apple", "deviceModel": "iPhone16,2",""",
             userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)"
-        ),
-        PlayerClientProfile(
-            clientName = "ANDROID_VR",
-            clientVersion = "1.60.19",
-            extraFields = """"deviceMake": "Oculus", "deviceModel": "Quest 3", "androidSdkVersion": 32,"""
         ),
         PlayerClientProfile(
             clientName = "ANDROID",

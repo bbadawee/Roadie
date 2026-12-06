@@ -118,11 +118,16 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
-import androidx.media3.session.MediaController
-import androidx.media3.session.SessionToken
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -172,6 +177,7 @@ private fun Modifier.carFocusable(
 }
 
 @SuppressLint("UnusedBoxWithConstraintsScope")
+@androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 fun RoadieApp(
     viewModel: RoadieViewModel = viewModel()
@@ -216,19 +222,25 @@ fun RoadieApp(
         }
         uxMonitor.start()
 
-        val token = SessionToken(
-            context,
-            ComponentName(context.packageName, "io.roadie.app.RoadiePlaybackService")
-        )
-        val future = MediaController.Builder(context, token).buildAsync()
-        future.addListener(
-            { runCatching { player = future.get() } },
-            ContextCompat.getMainExecutor(context)
-        )
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+        val renderersFactory = DefaultRenderersFactory(context)
+            .setEnableDecoderFallback(true)
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+        val localPlayer = ExoPlayer.Builder(context, renderersFactory)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+        player = localPlayer
+
         onDispose {
             uxMonitor.stop()
             companionServer.stop()
-            MediaController.releaseFuture(future)
+            localPlayer.release()
             player = null
         }
     }

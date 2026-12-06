@@ -234,7 +234,6 @@ class RoadiePlaybackService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate()
         val httpFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent("com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)")
             .setAllowCrossProtocolRedirects(true)
 
         val renderersFactory = DefaultRenderersFactory(this)
