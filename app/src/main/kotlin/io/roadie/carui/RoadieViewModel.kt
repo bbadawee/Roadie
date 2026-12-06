@@ -1,6 +1,7 @@
 package io.roadie.carui
 
 import android.app.Application
+import android.webkit.CookieManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.roadie.auth.DeviceCodePrompt
@@ -21,6 +22,7 @@ import io.roadie.innertube.SponsorBlockClient
 import io.roadie.innertube.SponsorSegment
 import io.roadie.innertube.StreamResult
 import io.roadie.innertube.VideoItem
+import io.roadie.innertube.WebStreamExtractor
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -85,6 +87,7 @@ data class RoadieUiState(
     val deArrowEnabled: Boolean = true,
     val companionServerUrl: String? = null,
     val googleAccount: GoogleAccountSession? = null,
+    val webSignedIn: Boolean = false,
     val oauthClientId: String = "",
     val oauthClientSecret: String = "",
     val deviceCodePrompt: DeviceCodePrompt? = null,
@@ -112,6 +115,7 @@ class RoadieViewModel(
     private val _state = MutableStateFlow(
         RoadieUiState(
             googleAccount = oauthClient.getSavedSession(),
+            webSignedIn = hasYouTubeSessionCookies(),
             oauthClientId = oauthClient.getClientId(),
             oauthClientSecret = oauthClient.getClientSecret()
         )
@@ -495,21 +499,31 @@ class RoadieViewModel(
             val savedPos = dao.getLastPosition(video.id) ?: 0L
             when (val result = client.resolveStream(video.id)) {
                 is StreamResult.Success -> {
+                    val finalStream = if (result.stream.useWebFallback) {
+                        val extracted = WebStreamExtractor.extractNativeStream(getApplication(), video.id)
+                        if (extracted != null) {
+                            extracted.copy(relatedVideos = result.stream.relatedVideos)
+                        } else {
+                            result.stream
+                        }
+                    } else {
+                        result.stream
+                    }
                     dao.upsertHistory(
                         WatchHistoryEntity(
                             videoId = video.id,
-                            title = result.stream.title,
-                            channel = result.stream.channel,
+                            title = finalStream.title,
+                            channel = finalStream.channel,
                             durationText = video.durationText,
                             viewCountText = video.viewCountText,
-                            thumbnailUrl = result.stream.thumbnailUrl.ifBlank { video.thumbnailUrl },
+                            thumbnailUrl = finalStream.thumbnailUrl.ifBlank { video.thumbnailUrl },
                             watchedAtMs = System.currentTimeMillis(),
                             lastPositionMs = savedPos
                         )
                     )
                     _state.update {
                         it.copy(
-                            currentStream = result.stream,
+                            currentStream = finalStream,
                             resumePositionMs = savedPos,
                             loadingStream = false
                         )
@@ -532,6 +546,32 @@ class RoadieViewModel(
                 resumePositionMs = 0L
             )
         }
+    }
+
+    fun hasYouTubeSessionCookies(): Boolean {
+        val cookies = runCatching {
+            CookieManager.getInstance().getCookie("https://www.youtube.com").orEmpty()
+        }.getOrDefault("")
+        return cookies.contains("SAPISID=") || cookies.contains("SID=") || cookies.contains("__Secure-3PSID=")
+    }
+
+    fun refreshWebSignInState() {
+        val signedIn = hasYouTubeSessionCookies()
+        _state.update {
+            it.copy(
+                webSignedIn = signedIn,
+                statusNotice = if (signedIn) "Signed in to YouTube" else it.statusNotice
+            )
+        }
+    }
+
+    fun signOutWeb() {
+        runCatching {
+            val cm = CookieManager.getInstance()
+            cm.removeAllCookies(null)
+            cm.flush()
+        }
+        _state.update { it.copy(webSignedIn = false, statusNotice = "Signed out") }
     }
 
     fun saveOAuthCredentials(clientId: String, clientSecret: String) {

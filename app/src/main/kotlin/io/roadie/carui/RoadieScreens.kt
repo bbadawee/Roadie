@@ -187,6 +187,7 @@ fun RoadieApp(
     val context = LocalContext.current
     var player by remember { mutableStateOf<Player?>(null) }
     var sponsorNotice by remember { mutableStateOf<String?>(null) }
+    var showWebLoginDialog by remember { mutableStateOf(false) }
 
     val companionServer = remember(viewModel) {
         CarCompanionServer { videoId ->
@@ -510,6 +511,19 @@ fun RoadieApp(
                                 }
                             }
 
+                            if (showWebLoginDialog) {
+                                GoogleWebLoginOverlay(
+                                    onSignedIn = {
+                                        viewModel.refreshWebSignInState()
+                                        showWebLoginDialog = false
+                                    },
+                                    onDismiss = {
+                                        viewModel.refreshWebSignInState()
+                                        showWebLoginDialog = false
+                                    }
+                                )
+                            }
+
                             if (state.showSettings) {
                                 CarSettingsOverlay(
                                     state = state,
@@ -533,6 +547,11 @@ fun RoadieApp(
                                     },
                                     onSaveOAuthCredentials = viewModel::saveOAuthCredentials,
                                     onStartGoogleSignIn = viewModel::startGoogleSignIn,
+                                    onStartWebSignIn = {
+                                        viewModel.setSettingsVisible(false)
+                                        showWebLoginDialog = true
+                                    },
+                                    onSignOutWeb = viewModel::signOutWeb,
                                     onCancelGoogleSignIn = viewModel::cancelGoogleSignIn,
                                     onSignOutGoogle = viewModel::signOutGoogle,
                                     onSyncGoogleLibrary = viewModel::syncGoogleLibrary
@@ -1171,6 +1190,13 @@ private fun YouTubeWatchView(
                                 settings.mediaPlaybackRequiresUserGesture = false
                                 settings.useWideViewPort = true
                                 settings.loadWithOverviewMode = true
+                                if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                                    androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
+                                        this,
+                                        io.roadie.innertube.WebStreamExtractor.AD_AND_PLAYER_HOOK_JS,
+                                        setOf("https://m.youtube.com", "https://www.youtube.com")
+                                    )
+                                }
                                 webChromeClient = android.webkit.WebChromeClient()
                                 webViewClient = object : android.webkit.WebViewClient() {
                                     override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
@@ -1659,6 +1685,80 @@ private fun YouTubeWatchView(
     }
 }
 
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun GoogleWebLoginOverlay(
+    onSignedIn: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.8f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            color = Color(0xFF181818),
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, Color(0xFF303030)),
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .fillMaxHeight(0.88f)
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Sign in to YouTube",
+                        color = CarColors.TextPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .carFocusable(CircleShape, onDismiss),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Close", tint = CarColors.TextPrimary)
+                    }
+                }
+                HorizontalDivider(color = Color(0xFF2B2B2B))
+                AndroidView(
+                    factory = { ctx ->
+                        android.webkit.WebView(ctx).apply {
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            android.webkit.CookieManager.getInstance().setAcceptCookie(true)
+                            android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                            webViewClient = object : android.webkit.WebViewClient() {
+                                override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    val cm = android.webkit.CookieManager.getInstance()
+                                    cm.flush()
+                                    val cookies = cm.getCookie("https://www.youtube.com").orEmpty()
+                                    if ((cookies.contains("SAPISID=") || cookies.contains("SID=")) &&
+                                        url?.contains("youtube.com") == true
+                                    ) {
+                                        onSignedIn()
+                                    }
+                                }
+                            }
+                            loadUrl("https://accounts.google.com/ServiceLogin?service=youtube&continue=https://m.youtube.com/")
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+    }
+}
+
 private fun loadFallbackUrl(webView: android.webkit.WebView, url: String) {
     webView.tag = url
     webView.loadUrl(url)
@@ -1676,6 +1776,8 @@ private fun CarSettingsOverlay(
     onExportSubs: () -> Unit,
     onSaveOAuthCredentials: (String, String) -> Unit,
     onStartGoogleSignIn: () -> Unit,
+    onStartWebSignIn: () -> Unit,
+    onSignOutWeb: () -> Unit,
     onCancelGoogleSignIn: () -> Unit,
     onSignOutGoogle: () -> Unit,
     onSyncGoogleLibrary: () -> Unit
@@ -1815,7 +1917,11 @@ private fun CarSettingsOverlay(
                         else -> {
                             Text(
                                 text = state.authStatusMessage
-                                    ?: "Sign in via phone code to sync your playlists & subscriptions (no Play Services required).",
+                                    ?: if (state.webSignedIn) {
+                                        "Signed in via YouTube Web session (helps prevent bot checks)."
+                                    } else {
+                                        "Sign in with Google to prevent bot checks—no Play Services or API key needed."
+                                    },
                                 color = CarColors.TextSecondary,
                                 fontSize = 12.sp
                             )
@@ -1829,10 +1935,18 @@ private fun CarSettingsOverlay(
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(38.dp)
-                                        .carFocusable(RoundedCornerShape(8.dp), onStartGoogleSignIn)
+                                        .carFocusable(
+                                            RoundedCornerShape(8.dp),
+                                            if (state.webSignedIn) onSignOutWeb else onStartWebSignIn
+                                        )
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        Text("Sign in with Google", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            text = if (state.webSignedIn) "Sign Out (Web)" else "Sign in with Google",
+                                            color = Color.White,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
                                     }
                                 }
                                 Surface(
@@ -1843,11 +1957,11 @@ private fun CarSettingsOverlay(
                                         .carFocusable(RoundedCornerShape(8.dp)) { showClientConfig = !showClientConfig }
                                 ) {
                                     Box(modifier = Modifier.padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
-                                        Text("OAuth Client", color = Color.White, fontSize = 12.sp)
+                                        Text("OAuth TV", color = Color.White, fontSize = 12.sp)
                                     }
                                 }
                             }
-                            if (showClientConfig || state.oauthClientId.isBlank()) {
+                            if (showClientConfig) {
                                 OutlinedTextField(
                                     value = clientIdInput,
                                     onValueChange = { clientIdInput = it },
