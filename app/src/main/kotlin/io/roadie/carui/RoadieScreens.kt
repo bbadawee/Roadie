@@ -297,7 +297,7 @@ fun RoadieApp(
             return@LaunchedEffect
         }
         httpFactory.setUserAgent(stream.userAgent)
-        val useAudioOnly = (!state.isParkedMode || state.audioOnlyMode) && !stream.audioUrl.isNullOrBlank()
+        val useAudioOnly = state.audioOnlyMode && !stream.audioUrl.isNullOrBlank()
         val targetUri = if (useAudioOnly) stream.audioUrl!! else stream.streamUrl
         val mime = when {
             useAudioOnly -> androidx.media3.common.MimeTypes.AUDIO_MP4
@@ -1168,7 +1168,7 @@ private fun YouTubeWatchView(
     onClearQueue: () -> Unit
 ) {
     val context = LocalContext.current
-    val showVideoSurface = isParkedMode && !audioOnlyMode
+    val showVideoSurface = !audioOnlyMode
 
     val playerColumn: @Composable (Modifier) -> Unit = { mod ->
         Column(modifier = mod) {
