@@ -567,6 +567,9 @@ class RoadieViewModel(
                 statusNotice = if (signedIn) "Signed in to YouTube" else it.statusNotice
             )
         }
+        if (signedIn) {
+            loadHome()
+        }
     }
 
     fun signOutWeb() {

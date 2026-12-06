@@ -110,6 +110,7 @@ class InnerTubeClient(
         """.trimIndent()
         val browseRoot = post("https://www.youtube.com/youtubei/v1/browse", browseBody)
         val browseItems = if (browseRoot != null) extractVideos(browseRoot).distinctBy { it.id } else emptyList()
+        android.util.Log.i("RoadieDebug", "fetchHomeFeed browseRoot=${browseRoot != null} items=${browseItems.size}")
         if (browseItems.isNotEmpty()) return@withContext browseItems
 
         // Fallback to curated car-friendly discovery query when anonymous browse is gated
@@ -410,6 +411,7 @@ class InnerTubeClient(
         }.getOrNull()
         if (!cookies.isNullOrBlank()) {
             builder.header("Cookie", cookies)
+            builder.header("X-Goog-AuthUser", "0")
             buildSapisidHash(cookies)?.let { authHeader ->
                 builder.header("Authorization", authHeader)
             }
@@ -457,6 +459,9 @@ class InnerTubeClient(
                 if (renderer != null) {
                     parseRenderer(renderer)?.let(out::add)
                 }
+                element["lockupViewModel"]?.jsonObject?.let { lockup ->
+                    parseLockupViewModel(lockup)?.let(out::add)
+                }
                 for (value in element.values) {
                     walk(value, out)
                 }
@@ -492,6 +497,50 @@ class InnerTubeClient(
             viewCountText = views,
             thumbnailUrl = thumb,
             isLive = duration.isEmpty() && views.contains("watching", ignoreCase = true)
+        )
+    }
+
+    private fun parseLockupViewModel(obj: JsonObject): VideoItem? {
+        val id = obj["contentId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.length == 11 } ?: return null
+        val contentType = obj["contentType"]?.jsonPrimitive?.contentOrNull
+        if (contentType != null && !contentType.contains("VIDEO", ignoreCase = true)) return null
+
+        val metaVm = obj["metadata"]?.jsonObject?.get("lockupMetadataViewModel")?.jsonObject ?: return null
+        val title = metaVm["title"]?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull
+            ?: return null
+        val rows = metaVm["metadata"]?.jsonObject
+            ?.get("contentMetadataViewModel")?.jsonObject
+            ?.get("metadataRows")?.jsonArray
+        val channel = rows?.getOrNull(0)?.jsonObject
+            ?.get("metadataParts")?.jsonArray?.getOrNull(0)?.jsonObject
+            ?.get("text")?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull.orEmpty()
+        val views = rows?.getOrNull(1)?.jsonObject
+            ?.get("metadataParts")?.jsonArray?.getOrNull(0)?.jsonObject
+            ?.get("text")?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull.orEmpty()
+
+        val thumbVm = obj["contentImage"]?.jsonObject?.get("thumbnailViewModel")?.jsonObject
+        val rawThumb = thumbVm?.get("image")?.jsonObject
+            ?.get("sources")?.jsonArray?.lastOrNull()?.jsonObject
+            ?.get("url")?.jsonPrimitive?.contentOrNull
+        val thumb = when {
+            rawThumb.isNullOrBlank() -> "https://i.ytimg.com/vi/$id/hqdefault.jpg"
+            rawThumb.startsWith("//") -> "https:$rawThumb"
+            else -> rawThumb
+        }
+        val duration = thumbVm?.get("overlays")?.jsonArray?.firstOrNull()?.jsonObject
+            ?.get("thumbnailOverlayBadgeViewModel")?.jsonObject
+            ?.get("thumbnailBadges")?.jsonArray?.firstOrNull()?.jsonObject
+            ?.get("thumbnailBadgeViewModel")?.jsonObject
+            ?.get("text")?.jsonPrimitive?.contentOrNull.orEmpty()
+
+        return VideoItem(
+            id = id,
+            title = title,
+            channel = channel,
+            durationText = duration,
+            viewCountText = views,
+            thumbnailUrl = thumb,
+            isLive = duration.equals("LIVE", ignoreCase = true)
         )
     }
 
