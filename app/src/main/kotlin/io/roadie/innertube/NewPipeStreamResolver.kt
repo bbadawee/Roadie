@@ -86,7 +86,6 @@ object NewPipeStreamResolver {
             ?.filter { it.content.isNotBlank() && it.format?.mimeType?.startsWith("audio/mp4") == true }
             ?.maxByOrNull { it.averageBitrate }
             ?.content
-            ?: extractor.audioStreams?.firstOrNull { it.content.isNotBlank() }?.content
 
         val playUrl = muxedMp4 ?: hls ?: return@runCatching null
         val thumb = extractor.thumbnails.maxByOrNull { it.height }?.url
@@ -101,6 +100,7 @@ object NewPipeStreamResolver {
             audioUrl = audioMp4,
             isHls = muxedMp4 == null && hls != null,
             clientName = "NEWPIPE",
+            userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
             thumbnailUrl = thumb,
             chapters = chapters
         )

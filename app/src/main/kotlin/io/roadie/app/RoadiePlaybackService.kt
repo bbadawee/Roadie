@@ -54,6 +54,10 @@ class RoadiePlaybackService : MediaLibraryService() {
     private val resolvedCache = java.util.concurrent.ConcurrentHashMap<String, io.roadie.innertube.ResolvedStream>()
     private val sponsorCache = java.util.concurrent.ConcurrentHashMap<String, List<SponsorSegment>>()
     private val fallbackAttempted = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val failedClients = java.util.concurrent.ConcurrentHashMap<String, MutableSet<String>>()
+    @OptIn(UnstableApi::class)
+    private var httpFactory: OkHttpDataSource.Factory? = null
+    private var exoPlayer: ExoPlayer? = null
     private var tickerJob: Job? = null
 
     private val libraryCallback = object : MediaLibrarySession.Callback {
@@ -128,6 +132,37 @@ class RoadiePlaybackService : MediaLibraryService() {
                         .map { it.toMediaItem() }
                 }
                 future.set(LibraryResult.ofItemList(ImmutableList.copyOf(items), params))
+            }
+            return future
+        }
+
+        override fun onGetItem(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            mediaId: String
+        ): ListenableFuture<LibraryResult<MediaItem>> {
+            resolvedCache[mediaId]?.let { cached ->
+                val item = buildPlayableItem(
+                    MediaItem.Builder().setMediaId(mediaId).build(),
+                    cached,
+                    preferAudioOnly = true
+                )
+                return Futures.immediateFuture(LibraryResult.ofItem(item, null))
+            }
+            val future = SettableFuture.create<LibraryResult<MediaItem>>()
+            serviceScope.launch {
+                val dao = RoadieDatabase.get(applicationContext).dao()
+                val hist = runCatching { dao.observeHistory().first().firstOrNull { it.videoId == mediaId } }.getOrNull()
+                if (hist != null) {
+                    future.set(LibraryResult.ofItem(hist.toVideoItem().toMediaItem(), null))
+                } else {
+                    val saved = runCatching { dao.observeBookmarks().first().firstOrNull { it.videoId == mediaId } }.getOrNull()
+                    if (saved != null) {
+                        future.set(LibraryResult.ofItem(saved.toVideoItem().toMediaItem(), null))
+                    } else {
+                        future.set(LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE))
+                    }
+                }
             }
             return future
         }
@@ -254,11 +289,13 @@ class RoadiePlaybackService : MediaLibraryService() {
         }.toMutableList()
     }
 
+    @OptIn(UnstableApi::class)
     private fun buildPlayableItem(
         base: MediaItem,
         stream: io.roadie.innertube.ResolvedStream,
         preferAudioOnly: Boolean
     ): MediaItem {
+        httpFactory?.setUserAgent(stream.userAgent)
         val useAudio = preferAudioOnly && !stream.audioUrl.isNullOrBlank()
         val uri = if (useAudio) stream.audioUrl!! else stream.streamUrl
         val mime = when {
@@ -285,7 +322,8 @@ class RoadiePlaybackService : MediaLibraryService() {
     @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
-        val httpFactory = OkHttpDataSource.Factory(io.roadie.innertube.InnerTubeHttp.client)
+        val factory = OkHttpDataSource.Factory(io.roadie.innertube.InnerTubeHttp.client)
+        httpFactory = factory
 
         val renderersFactory = DefaultRenderersFactory(this)
             .setEnableDecoderFallback(true)
@@ -296,10 +334,11 @@ class RoadiePlaybackService : MediaLibraryService() {
             .build()
 
         val player = ExoPlayer.Builder(this, renderersFactory)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(factory))
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
             .build()
+        exoPlayer = player
 
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -308,12 +347,20 @@ class RoadiePlaybackService : MediaLibraryService() {
                     val title = mediaItem.mediaMetadata.title?.toString().orEmpty()
                     val channel = mediaItem.mediaMetadata.artist?.toString().orEmpty()
                     serviceScope.launch {
-                        val related = innerTube.fetchRelated(id, title, channel).take(8)
-                        if (related.isNotEmpty()) {
-                            val items = related.map { it.toMediaItem() }
+                        val related = innerTube.fetchRelated(id, title, channel).take(2)
+                        val resolvedQueue = related.mapNotNull { vid ->
+                            when (val res = innerTube.resolveStream(vid.id)) {
+                                is StreamResult.Success -> {
+                                    resolvedCache[res.stream.videoId] = res.stream
+                                    buildPlayableItem(vid.toMediaItem(), res.stream, preferAudioOnly = true)
+                                }
+                                is StreamResult.Error -> null
+                            }
+                        }
+                        if (resolvedQueue.isNotEmpty()) {
                             withContext(Dispatchers.Main) {
                                 if (player.currentMediaItem?.mediaId == id && player.mediaItemCount <= 1) {
-                                    player.addMediaItems(items)
+                                    player.addMediaItems(resolvedQueue)
                                 }
                             }
                         }
@@ -352,11 +399,37 @@ class RoadiePlaybackService : MediaLibraryService() {
                 val id = current.mediaId
                 val cached = resolvedCache[id]
                 Log.e("RoadiePlayback", "ExoPlayer error for $id (${error.errorCodeName}): ${error.message}", error)
-                if (cached != null && fallbackAttempted.add(id)) {
+                if (cached != null && !cached.audioUrl.isNullOrBlank() && fallbackAttempted.add(id)) {
                     val fallbackItem = buildPlayableItem(current, cached, preferAudioOnly = false)
                     player.setMediaItem(fallbackItem)
                     player.prepare()
                     player.play()
+                    return
+                }
+                val failed = failedClients.getOrPut(id) { java.util.Collections.synchronizedSet(mutableSetOf()) }
+                if (cached != null && cached.clientName.isNotBlank()) {
+                    failed.add(cached.clientName)
+                }
+                if (failed.size < 5) {
+                    serviceScope.launch {
+                        when (val res = innerTube.resolveStream(id, skipClientNames = failed.toSet())) {
+                            is StreamResult.Success -> {
+                                val stream = res.stream
+                                resolvedCache[id] = stream
+                                withContext(Dispatchers.Main) {
+                                    if (player.currentMediaItem?.mediaId == id) {
+                                        val nextItem = buildPlayableItem(current, stream, preferAudioOnly = true)
+                                        player.setMediaItem(nextItem)
+                                        player.prepare()
+                                        player.play()
+                                    }
+                                }
+                            }
+                            is StreamResult.Error -> {
+                                Log.e("RoadiePlayback", "Fallback resolveStream failed for $id: ${res.reason}")
+                            }
+                        }
+                    }
                 }
             }
         })

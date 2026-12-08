@@ -164,8 +164,21 @@ class InnerTubeClient(
 
         if ("NEWPIPE" !in skipClientNames) {
             NewPipeStreamResolver.resolve(videoId)?.let { npStream ->
-                android.util.Log.i("RoadieDebug", "NewPipe OK hls=${npStream.isHls} url=${npStream.streamUrl.take(80)}")
-                return@withContext StreamResult.Success(npStream)
+                val streamOk = isUrlReachable(npStream.streamUrl, npStream.userAgent)
+                val verifiedAudio = npStream.audioUrl?.takeIf { isUrlReachable(it, npStream.userAgent) }
+                android.util.Log.i(
+                    "RoadieDebug",
+                    "NewPipe hls=${npStream.isHls} streamOk=$streamOk audioOk=${verifiedAudio != null}"
+                )
+                if (streamOk) {
+                    return@withContext StreamResult.Success(npStream.copy(audioUrl = verifiedAudio))
+                }
+                if (verifiedAudio != null) {
+                    return@withContext StreamResult.Success(
+                        npStream.copy(streamUrl = verifiedAudio, audioUrl = verifiedAudio, isHls = false)
+                    )
+                }
+                lastError = "NewPipe stream unreachable."
             }
         }
 
