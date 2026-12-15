@@ -261,8 +261,24 @@ class RoadieViewModel(
                 is StreamResult.Success -> _state.update {
                     it.copy(currentStream = res.stream, errorMessage = null)
                 }
-                is StreamResult.Error -> _state.update {
-                    it.copy(errorMessage = "$errorDetail (${res.reason})")
+                is StreamResult.Error -> {
+                    val webFallback = if ("WEB_EXTRACTOR" !in failedClients) {
+                        WebStreamExtractor.extractNativeStream(getApplication(), current.videoId)
+                    } else null
+                    if (webFallback != null) {
+                        _state.update {
+                            it.copy(
+                                currentStream = webFallback.copy(
+                                    title = if (webFallback.title == "YouTube Video") current.title else webFallback.title,
+                                    channel = webFallback.channel.ifBlank { current.channel },
+                                    relatedVideos = current.relatedVideos
+                                ),
+                                errorMessage = null
+                            )
+                        }
+                    } else {
+                        _state.update { it.copy(errorMessage = "$errorDetail (${res.reason})") }
+                    }
                 }
             }
         }
@@ -552,8 +568,37 @@ class RoadieViewModel(
                         }
                     }
                 }
-                is StreamResult.Error -> _state.update {
-                    it.copy(loadingStream = false, errorMessage = result.reason)
+                is StreamResult.Error -> {
+                    val extracted = WebStreamExtractor.extractNativeStream(getApplication(), video.id)
+                    if (extracted != null) {
+                        val finalStream = extracted.copy(
+                            title = if (extracted.title == "YouTube Video") video.title else extracted.title,
+                            channel = extracted.channel.ifBlank { video.channel }
+                        )
+                        dao.upsertHistory(
+                            WatchHistoryEntity(
+                                videoId = video.id,
+                                title = finalStream.title,
+                                channel = finalStream.channel,
+                                durationText = video.durationText,
+                                viewCountText = video.viewCountText,
+                                thumbnailUrl = finalStream.thumbnailUrl.ifBlank { video.thumbnailUrl },
+                                watchedAtMs = System.currentTimeMillis(),
+                                lastPositionMs = savedPos
+                            )
+                        )
+                        _state.update {
+                            it.copy(
+                                currentStream = finalStream,
+                                resumePositionMs = savedPos,
+                                loadingStream = false
+                            )
+                        }
+                    } else {
+                        _state.update {
+                            it.copy(loadingStream = false, errorMessage = result.reason)
+                        }
+                    }
                 }
             }
         }
