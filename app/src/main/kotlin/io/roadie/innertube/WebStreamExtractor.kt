@@ -24,7 +24,7 @@ import kotlinx.serialization.json.jsonPrimitive
 /**
  * Headless 1x1 WebView stream & ad-stripper modeled on begati/yt-auto's page_start.js.
  * Runs m.youtube.com with real Chrome BotGuard + CookieManager cookies, strips ad slots,
- * and extracts direct streamingData URLs for native ExoPlayer playback.
+ * and extracts direct streamingData URLs xfor native ExoPlayer playback.
  */
 object WebStreamExtractor {
     private val json = Json { ignoreUnknownKeys = true }

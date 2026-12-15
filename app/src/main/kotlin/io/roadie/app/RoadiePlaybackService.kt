@@ -97,7 +97,7 @@ class RoadiePlaybackService : MediaLibraryService() {
                     folderItem("cat_night_drive", "Night Drive"),
                     folderItem("cat_music", "Music"),
                     folderItem("cat_podcasts", "Podcasts")
-                )
+                ).paginate(page, pageSize)
                 return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.copyOf(folders), params))
             }
 
@@ -131,7 +131,7 @@ class RoadiePlaybackService : MediaLibraryService() {
                         .getOrDefault(emptyList())
                         .map { it.toMediaItem() }
                 }
-                future.set(LibraryResult.ofItemList(ImmutableList.copyOf(items), params))
+                future.set(LibraryResult.ofItemList(ImmutableList.copyOf(items.paginate(page, pageSize)), params))
             }
             return future
         }
@@ -195,6 +195,7 @@ class RoadiePlaybackService : MediaLibraryService() {
                 val items = runCatching { innerTube.search(query) }
                     .getOrDefault(emptyList())
                     .map { it.toMediaItem() }
+                    .paginate(page, pageSize)
                 future.set(LibraryResult.ofItemList(ImmutableList.copyOf(items), params))
             }
             return future
@@ -449,6 +450,14 @@ class RoadiePlaybackService : MediaLibraryService() {
         }
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    private fun List<MediaItem>.paginate(page: Int, pageSize: Int): List<MediaItem> {
+        if (pageSize <= 0 || page < 0) return this
+        val from = page.toLong() * pageSize.toLong()
+        if (from >= size) return emptyList()
+        val to = minOf(size.toLong(), from + pageSize.toLong()).toInt()
+        return subList(from.toInt(), to)
     }
 
     private fun folderItem(id: String, title: String): MediaItem =
